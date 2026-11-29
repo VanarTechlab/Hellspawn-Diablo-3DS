@@ -2659,6 +2659,9 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 		SpawnPremium(myPlayer);
 
 	AutomapActive = file.NextBool8();
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-MAPA: el mapa grande arriba empieza cerrado (el minimapa va abajo) */
+	AutomapActive = false;
+#endif
 	AutoMapScale = file.NextBE<int32_t>();
 	AutomapZoomReset();
 	ResyncQuests();

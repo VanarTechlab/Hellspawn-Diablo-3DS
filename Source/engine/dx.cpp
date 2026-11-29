@@ -47,6 +47,7 @@
 #include "minitext.h"
 #include "qol/chatlog.h"
 #include "stores.h"
+#include "diablo.h" /* HS3DS-ZOOM2: PauseMode */
 #endif
 
 #ifndef USE_SDL1
@@ -308,6 +309,14 @@ bool HsIsProgress(); /* HS3DS-PANT6 (interfac.cpp) */
 void HsLog(const char *fmt, ...); /* HS3DS-REGISTRO */
 uint64_t HsPerfMiniSum = 0; /* HS3DS-MEDIR (lo suma scrollrt.cpp) */
 bool HsMenuBottom = false; /* HS3DS-MENUS: el BestiarioDex usa la pantalla de abajo */
+#define HS3DS_ZOOM_W 533 /* HS3DS-ZOOM2: zona del mundo que se ve arriba (640x384 = sin zoom) */
+#define HS3DS_ZOOM_H 320
+int HsCropW() { return HS3DS_ZOOM_W; }
+int HsCropH() { return HS3DS_ZOOM_H; }
+bool HsCropActive()
+{ /* recuadro central, salvo con textos anchos en pantalla */
+	return (HS3DS_ZOOM_W < 640 || HS3DS_ZOOM_H < 384) && gbRunGame; /* HS3DS-ZOOM16: siempre en partida */
+}
 uint64_t HsPerfPresSum = 0;
 uint64_t HsPerfFrameSum = 0;
 uint64_t HsPerfLastFrame = 0;
@@ -696,28 +705,33 @@ void HsDrawXpBar(GSPGPU_FramebufferFormat f, uint8_t *bot, int fill)
 
 /* HS3DS-ZOOM: mundo 640x384 -> 800x240 (columnas x0,8; 2 filas mezcladas cada 1,6 filas) */
 template <int BPP, GSPGPU_FramebufferFormat F>
-void HsWorldScale(uint8_t *fb, const uint8_t *px, int pitch)
+void HsWorldScale(uint8_t *fb, const uint8_t *px, int pitch, int cx, int cy, int cw, int ch) /* HS3DS-ZOOM3 */
 {
 	for (int xb = 0; xb < 800; xb += 16) {
 		for (int y = 0; y < 240; y++) {
-			const uint8_t *r0 = px + (y * 384 / 240) * pitch;
+			const uint8_t *r0 = px + (cy + y * ch / 240) * pitch + cx;
 			const uint8_t *r1 = r0 + pitch;
 			int idx = xb * 240 + 239 - y;
 			for (int i = 0; i < 16; i++, idx += 240) {
-				const int sx = (xb + i) * 4 / 5;
+				const int sx = (xb + i) * cw / 800;
 				HsPut<BPP>(fb, idx, HsAvg<F>(HsLut[r0[sx]], HsLut[r1[sx]]));
 			}
 		}
 	}
 }
 
+bool HsSnapCrop = false; /* HS3DS-ZOOM4: recuadro central (lo decide el hilo principal) */
 void HsWorldScaleAny(GSPGPU_FramebufferFormat f, SDL_Palette *pal, uint8_t *fb, const uint8_t *px, int pitch)
 {
+	const int cw = HsSnapCrop ? HS3DS_ZOOM_W : 640;
+	const int ch = HsSnapCrop ? HS3DS_ZOOM_H : 384;
+	const int cx = (640 - cw) / 2;
+	const int cy = (384 - ch) / 2;
 	switch (f) {
-	case GSP_RGB565_OES: HsSetLut(pal, f); HsWorldScale<2, GSP_RGB565_OES>(fb, px, pitch); break;
-	case GSP_RGBA8_OES: HsSetLut(pal, f); HsWorldScale<4, GSP_RGBA8_OES>(fb, px, pitch); break;
-	case GSP_BGR8_OES: HsSetLut(pal, f); HsWorldScale<3, GSP_BGR8_OES>(fb, px, pitch); break;
-	default: HsSetLut(pal, f); HsBlitAny(f, fb, px, pitch, 0, 0, 640, 384, 0, 0, 800, 240); break;
+	case GSP_RGB565_OES: HsSetLut(pal, f); HsWorldScale<2, GSP_RGB565_OES>(fb, px, pitch, cx, cy, cw, ch); break;
+	case GSP_RGBA8_OES: HsSetLut(pal, f); HsWorldScale<4, GSP_RGBA8_OES>(fb, px, pitch, cx, cy, cw, ch); break;
+	case GSP_BGR8_OES: HsSetLut(pal, f); HsWorldScale<3, GSP_BGR8_OES>(fb, px, pitch, cx, cy, cw, ch); break;
+	default: HsSetLut(pal, f); HsBlitAny(f, fb, px, pitch, cx, cy, cw, ch, 0, 0, 800, 240); break;
 	}
 }
 
@@ -906,8 +920,10 @@ void HsCtrPresent(SDL_Surface *s)
 		HsSnapXp = HsXpFill();
 		HsSnapMode = HsBottomMode();
 		HsSnapUiTop = HsUiOnTop();
+		HsSnapCrop = false; /* HS3DS-ZOOM5 + ZOOM17: el zoom ya va en la imagen */
 		LightEvent_Signal(&HsGo);
 	} else if (juego) {
+		HsSnapCrop = false; /* HS3DS-ZOOM6 + ZOOM18: el zoom ya va en la imagen */
 		HsConvertGame(px, pitch, s->format->palette, HsXpFill(), HsBottomMode(), HsUiOnTop()); /* sin nucleo 2 */
 	} else {
 		HsWaitWorkerIdle();

@@ -17,6 +17,12 @@
 #include "options.h"
 #include "utils/language.h"
 #include "utils/str_cat.hpp"
+#if defined(HELLSPAWN) && defined(__3DS__)
+namespace devilution {
+bool HsCropActive(); /* HS3DS-ZOOM12 (dx.cpp) */
+int HsCropH();
+}
+#endif
 
 namespace devilution {
 namespace {
@@ -84,8 +90,12 @@ void DrawMonsterHealthBar(const Surface &out)
 	const int barWidth = (*health)[0].width();
 	const int height = (*healthBox)[0].height();
 	Point position = { (gnScreenWidth - width) / 2, 18 };
-
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-ZOOM13: centrada en el recuadro; los paneles van abajo */
+	position = { (640 - width) / 2, (HsCropActive() ? (384 - HsCropH()) / 2 : 0) + 8 };
+	if (false) {
+#else
 	if (CanPanelsCoverView()) {
+#endif
 		if (IsRightPanelOpen())
 			position.x -= SidePanelSize.width / 2;
 		if (IsLeftPanelOpen())

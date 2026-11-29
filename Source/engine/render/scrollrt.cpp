@@ -35,10 +35,23 @@
 #include "control/control.hpp"
 #include "engine/render/primitive_render.hpp"
 #include <algorithm> /* HS3DS-DESCRIPCION */
+#include <string> /* HS3DS-UNICO4 */
+#include "engine/rectangle.hpp" /* HS3DS-ZOOM14 */
+#include <vector> /* HS3DS-ZOOM19 */
 #include "engine/palette.h"
 namespace devilution {
 extern uint64_t HsPerfMiniSum; /* HS3DS-MEDIR (dx.cpp) */
 extern bool HsFriendlyReq; /* HS3DS-PAZPVP (events.cpp) */
+std::string HsUniqueItemText(); /* HS3DS-UNICO (items.cpp) */
+bool HsCropActive(); /* HS3DS-ZOOM7 (dx.cpp) */
+int HsCropW();
+int HsCropH();
+inline Rectangle HsCropRect() /* zona del mundo que se ve arriba */
+{
+	if (!HsCropActive())
+		return { { 0, 0 }, { 640, 384 } };
+	return { { (640 - HsCropW()) / 2, (384 - HsCropH()) / 2 }, { HsCropW(), HsCropH() } };
+}
 }
 #endif
 #include "controls/control_mode.hpp"
@@ -1428,6 +1441,31 @@ int NdsUiMode() /* NDS-ITEMTXT3: el panel de unico ya no ocupa la tactil (va arr
 	return 0;
 }
 #endif
+#if defined(HELLSPAWN) && defined(__3DS__)
+static void HsZoomWorld(const Surface &out)
+{ /* HS3DS-ZOOM15: acercar el mundo: el recuadro central se estira a 640x384 en la propia imagen */
+	const Rectangle r = HsCropRect();
+	if (r.size.width >= 640 && r.size.height >= 384)
+		return;
+	static std::vector<uint8_t> tmp;
+	static int sxTab[640];
+	static int tabW = 0;
+	tmp.resize(static_cast<size_t>(r.size.width) * r.size.height);
+	for (int y = 0; y < r.size.height; y++)
+		std::memcpy(&tmp[static_cast<size_t>(y) * r.size.width], out.at(r.position.x, r.position.y + y), r.size.width);
+	if (tabW != r.size.width) {
+		for (int x = 0; x < 640; x++)
+			sxTab[x] = x * r.size.width / 640;
+		tabW = r.size.width;
+	}
+	for (int y = 0; y < 384; y++) {
+		const uint8_t *src = &tmp[static_cast<size_t>(y * r.size.height / 384) * r.size.width];
+		uint8_t *dst = out.at(0, y);
+		for (int x = 0; x < 640; x++)
+			dst[x] = src[sxTab[x]];
+	}
+}
+#endif
 void DrawView(const Surface &out, Point startPosition)
 {
 #ifdef __NDS__ /* NDS-UI */
@@ -1502,7 +1540,10 @@ void DrawView(const Surface &out, Point startPosition)
 	}
 	HsPerfMiniSum += svcGetSystemTick() - hsMt0; /* HS3DS-MEDIR */
 	if (AutomapActive && CurrentAutomapType != AutomapType::Minimap)
-		DrawAutomap(out.subregionY(0, gnViewportHeight)); /* mapa grande: arriba, sobre el mundo */
+		{ /* mapa grande: arriba, sobre el mundo (HS3DS-ZOOM8: dentro del recuadro) */
+			const Rectangle hsR = HsCropRect();
+			DrawAutomap(out.subregion(hsR.position.x, hsR.position.y, hsR.size.width, hsR.size.height));
+		}
 #else
 	if (AutomapActive) {
 		{ DrawAutomap(out.subregionY(0, gnViewportHeight)); nds_lua_check(102); } /* NDS-CHECK2 */
@@ -1579,6 +1620,10 @@ void DrawView(const Surface &out, Point startPosition)
 	{ DrawItemNameLabels(out); nds_lua_check(105); } /* NDS-CHECK2 */
 	{ DrawMonsterHealthBar(out); nds_lua_check(106); } /* NDS-CHECK2 */
 	{ DrawFloatingNumbers(out, startPosition, offset); nds_lua_check(107); } /* NDS-CHECK2 */
+#if defined(HELLSPAWN) && defined(__3DS__)
+	if (HsCropActive())
+		HsZoomWorld(out); /* HS3DS-ZOOM20: desde aqui, dialogos y menus a tamano normal sobre el mundo acercado */
+#endif
 
 	if (IsPlayerInStore() && !qtextflag)
 		{ DrawSText(ui); nds_lua_check(108); } /* NDS-CHECK2 */
@@ -1659,13 +1704,17 @@ void DrawView(const Surface &out, Point startPosition)
 	{ DrawInfoBox(ui); nds_lua_check(132); } /* NDS-CHECK2 */
 #if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-DESCRIPCION: con paneles abiertos, el texto del cuadro del panel sale arriba */
 	if ((IsLeftPanelOpen() || IsRightPanelOpen()) && !InfoString.empty()) {
-		const std::string_view hsText = InfoString.str();
+		std::string hsText(InfoString.str()); /* HS3DS-UNICO3 */
+		if (ShowUniqueItemInfoBox)
+			hsText += HsUniqueItemText();
+		hsText = WordWrapString(hsText, 560 - 12, GameFont24, 1); /* HS3DS-ZOOM10 + ZOOM22 */
 		const int hsLines = static_cast<int>(std::count(hsText.begin(), hsText.end(), '\n')) + 1;
 		constexpr int hsLh = 26;
-		const int hsW = 560;
+		const Rectangle hsR { { 0, 0 }, { 640, 384 } }; /* HS3DS-ZOOM9 + ZOOM21: despues del acercamiento */
+		const int hsW = std::min(560, hsR.size.width - 16);
 		const int hsH = hsLines * hsLh + 14;
-		const int hsX = (640 - hsW) / 2;
-		const int hsY = 8;
+		const int hsX = hsR.position.x + (hsR.size.width - hsW) / 2;
+		const int hsY = hsR.position.y + 6;
 		DrawHalfTransparentRectTo(out, hsX, hsY, hsW, hsH);
 		DrawHalfTransparentRectTo(out, hsX, hsY, hsW, hsH); /* dos veces: mas oscuro, se lee mejor */
 		DrawHorizontalLine(out, { hsX, hsY }, hsW, PAL16_YELLOW + 8);
@@ -2242,7 +2291,13 @@ void DrawAndBlit()
 	DrawCursor(out);
 	nds_lua_check(36); /* NDS-CHECK */
 
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-ZOOM11: fps dentro del recuadro */
+	{
+		DrawFPS(out); /* HS3DS-ZOOM23: despues del acercamiento, esquina normal */
+	}
+#else
 	DrawFPS(out);
+#endif
 	nds_lua_check(37); /* NDS-CHECK */
 
 	lua::GameDrawComplete();

@@ -4101,8 +4101,26 @@ bool DoOil(Player &player, int cii)
 #ifdef __NDS__
 extern "C" void nds_item_text(const char *s, int color); /* NDS-ITEMTXT2 */
 #endif
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-UNICO: poderes del unico, para el cuadro de arriba (scrollrt.cpp) */
+std::string HsUniqueItemText()
+{
+	std::string text;
+	const UniqueItem &u = UniqueItems[curruitem._iUid];
+	for (const auto &power : u.powers) {
+		if (power.type == IPL_INVALID)
+			break;
+		text += '\n';
+		text += PrintItemPower(power.type, curruitem);
+	}
+	return text;
+}
+#endif
 void DrawUniqueInfo(const Surface &out)
 {
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-UNICO2: sin pergamino en la tactil: va arriba */
+	(void)out;
+	return;
+#endif
 #ifdef __NDS__ /* NDS-ITEMTXT2: el panel de unico se escribe a tamano real en la pantalla de arriba */
 	{
 		const UniqueItem &ndsU = UniqueItems[curruitem._iUid];
