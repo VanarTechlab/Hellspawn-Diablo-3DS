@@ -309,6 +309,17 @@ bool HsIsProgress(); /* HS3DS-PANT6 (interfac.cpp) */
 void HsLog(const char *fmt, ...); /* HS3DS-REGISTRO */
 uint64_t HsPerfMiniSum = 0; /* HS3DS-MEDIR (lo suma scrollrt.cpp) */
 bool HsMenuBottom = false; /* HS3DS-MENUS: el BestiarioDex usa la pantalla de abajo */
+bool HsNarrow() /* HS3DS-EMU: true = pantalla de arriba en modo normal de 400 px (emuladores) */
+{
+	static int v = -1;
+	if (v < 0) {
+		FILE *f = std::fopen("sdmc:/3ds/devilutionx/modo_emulador.txt", "r");
+		v = f != nullptr ? 1 : 0;
+		if (f != nullptr)
+			std::fclose(f);
+	}
+	return v == 1;
+}
 #define HS3DS_ZOOM_W 533 /* HS3DS-ZOOM2: zona del mundo que se ve arriba (640x384 = sin zoom) */
 #define HS3DS_ZOOM_H 320
 int HsCropW() { return HS3DS_ZOOM_W; }
@@ -649,8 +660,8 @@ void HsPrepareScreens()
 	if (gfxGetScreenFormat(GFX_TOP) != GSP_RGB565_OES) /* HS3DS-RAPIDO */
 		gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
 #endif
-	if (!gfxIsWide())
-		gfxSetWide(true);
+	if (gfxIsWide() == HsNarrow()) /* HS3DS-EMU2 */
+		gfxSetWide(!HsNarrow());
 	if (HsNeedWait()) /* HS3DS-VBLANK + HS3DS-VBRELOJ */
 		HsWaitVBlank();
 }
@@ -739,14 +750,41 @@ void HsWorldScaleAny(GSPGPU_FramebufferFormat f, SDL_Palette *pal, uint8_t *fb, 
 alignas(32) uint8_t HsTopBuf[800 * 240 * 4];
 alignas(32) uint8_t HsBotBuf[320 * 240 * 4];
 
+/* HS3DS-EMU3: copia la imagen de 800x240 a la pantalla de arriba; en modo emulador, a 400x240
+   (mezclando cada 2 columnas). Las columnas van seguidas en memoria: columna x en x*240. */
+void HsTopOut(GSPGPU_FramebufferFormat f, uint8_t *fb)
+{
+	const int bpp = HsBpp(f);
+	if (!HsNarrow()) {
+		std::memcpy(fb, HsTopBuf, 800 * 240 * bpp);
+		return;
+	}
+	const int col = 240 * bpp;
+	for (int x = 0; x < 400; x++) {
+		const uint8_t *a = HsTopBuf + (2 * x) * col;
+		const uint8_t *b = a + col;
+		uint8_t *d = fb + x * col;
+		if (bpp == 2) {
+			const uint16_t *a16 = reinterpret_cast<const uint16_t *>(a);
+			const uint16_t *b16 = reinterpret_cast<const uint16_t *>(b);
+			uint16_t *d16 = reinterpret_cast<uint16_t *>(d);
+			for (int i = 0; i < 240; i++)
+				d16[i] = static_cast<uint16_t>(((a16[i] & 0xF7DE) + (b16[i] & 0xF7DE)) >> 1);
+		} else {
+			for (int i = 0; i < col; i++)
+				d[i] = static_cast<uint8_t>((a[i] + b[i]) >> 1);
+		}
+	}
+}
+
 void HsConvertGame(const uint8_t *px, int pitch, SDL_Palette *pal, int xp, int mode, bool uiTop)
 {
 #if HS3DS_FORCE565
 	if (gfxGetScreenFormat(GFX_TOP) != GSP_RGB565_OES) /* HS3DS-RAPIDO */
 		gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
 #endif
-	if (!gfxIsWide())
-		gfxSetWide(true);
+	if (gfxIsWide() == HsNarrow()) /* HS3DS-EMU2 */
+		gfxSetWide(!HsNarrow());
 	const GSPGPU_FramebufferFormat ft = gfxGetScreenFormat(GFX_TOP);
 	const GSPGPU_FramebufferFormat fbo = gfxGetScreenFormat(GFX_BOTTOM);
 	/* arriba */
@@ -770,7 +808,7 @@ void HsConvertGame(const uint8_t *px, int pitch, SDL_Palette *pal, int xp, int m
 	}
 	if (HsNeedWait()) /* HS3DS-VBLANK + HS3DS-VBRELOJ */
 		HsWaitVBlank();
-	std::memcpy(gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr), HsTopBuf, 800 * 240 * HsBpp(ft));
+	HsTopOut(ft, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr)); /* HS3DS-EMU4 */
 	std::memcpy(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), HsBotBuf, 320 * 240 * HsBpp(fbo));
 	HsFinishFrame();
 }
@@ -930,7 +968,7 @@ void HsCtrPresent(SDL_Surface *s)
 		HsPrepareScreens();
 		const GSPGPU_FramebufferFormat ft = gfxGetScreenFormat(GFX_TOP);
 		const GSPGPU_FramebufferFormat fbo = gfxGetScreenFormat(GFX_BOTTOM);
-		uint8_t *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+		uint8_t *top = HsNarrow() ? HsTopBuf : gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr); /* HS3DS-EMU5 */
 		uint8_t *bot = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
 		std::memset(bot, 0, 320 * 240 * HsBpp(fbo));
 		if (sw == 640 && sh == 960 && HsIsProgress()) {
@@ -953,6 +991,8 @@ void HsCtrPresent(SDL_Surface *s)
 			HsSetLut(s->format->palette, ft);
 			HsBlitAny(ft, top, px, pitch, 0, 0, sw, sh, (800 - dw) / 2, (240 - dh) / 2, dw, dh);
 		}
+		if (HsNarrow()) /* HS3DS-EMU6 */
+			HsTopOut(ft, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr));
 		HsFinishFrame();
 	}
 	if (SDL_MUSTLOCK(s))

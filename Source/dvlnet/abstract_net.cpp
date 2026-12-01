@@ -18,6 +18,10 @@
 #include "dvlnet/base_protocol.h"
 #include "dvlnet/protocol_nds.h"
 #endif
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-UDS */
+#include "dvlnet/base_protocol.h"
+#include "dvlnet/protocol_uds.h"
+#endif
 #endif
 
 namespace devilution::net {
@@ -32,6 +36,12 @@ std::unique_ptr<abstract_net> abstract_net::MakeNet(provider_t provider)
 	case SELCONN_ZT:
 		return std::make_unique<cdwrap>([]() {
 			return std::make_unique<base_protocol<protocol_nds>>();
+		});
+#endif
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-UDS2: "3DS local" ocupa el hueco de ZeroTier */
+	case SELCONN_ZT:
+		return std::make_unique<cdwrap>([]() {
+			return std::make_unique<base_protocol<protocol_uds>>();
 		});
 #endif
 #ifndef DISABLE_TCP

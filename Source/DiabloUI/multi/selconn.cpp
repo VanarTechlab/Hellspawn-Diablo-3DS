@@ -28,6 +28,8 @@ int provider;
 const char *ConnectionNames[] {
 #ifdef __NDS__ /* NDS-MP2 */
 	"DSi local",
+#elif defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-UDS3 */
+	"3DS local",
 #else
 	"ZeroTier",
 #endif
@@ -73,7 +75,7 @@ void SelconnLoad()
 	LoadBackgroundArt("ui_art\\selconn");
 
 #ifndef NONET
-#ifdef __NDS__ /* NDS-MP2 */
+#if defined(__NDS__) || (defined(HELLSPAWN) && defined(__3DS__)) /* NDS-MP2 + HS3DS-UDS4 */
 	vecConnItems.push_back(std::make_unique<UiListItem>(std::string_view(ConnectionNames[SELCONN_ZT]), SELCONN_ZT));
 #endif
 #ifndef DISABLE_ZERO_TIER
@@ -168,6 +170,11 @@ void SelconnFocus(size_t value)
 		CopyUtf8(selconn_Description, GetLanguageCode() == "es" ? "DSi/3DS cercanas, sin router. Una crea la partida y las otras se unen." /* NDS-IDIOMA */
 		    : "Nearby DSi/3DS, no router. One console creates the game and the others join.", sizeof(selconn_Description));
 		players = 3; /* NDS-SELMULTI: anfitrion + 2 (NDS-3J) */
+		break;
+#elif defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-UDS5 */
+		CopyUtf8(selconn_Description, GetLanguageCode() == "es" ? "3DS cercanas con Hellspawn, sin router. Una crea la partida y las otras se unen."
+		    : "Nearby 3DS running Hellspawn, no router. One console creates the game and the others join.", sizeof(selconn_Description));
+		players = 4;
 		break;
 #else
 		CopyUtf8(selconn_Description, _("All computers must be connected to the internet."), sizeof(selconn_Description));

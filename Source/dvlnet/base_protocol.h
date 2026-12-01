@@ -180,7 +180,7 @@ int base_protocol<P>::create(std::string_view addrstr)
 {
 	gamename = addrstr;
 	isGameHost_ = true;
-#ifdef __NDS__ /* NDS-MP2 */
+#if defined(__NDS__) || (defined(HELLSPAWN) && defined(__3DS__)) /* NDS-MP2 + HS3DS-UDS */
 	proto.prepare_host(true);
 #endif
 
@@ -205,7 +205,7 @@ int base_protocol<P>::join(std::string_view addrstr)
 {
 	gamename = addrstr;
 	isGameHost_ = false;
-#ifdef __NDS__ /* NDS-MP2 */
+#if defined(__NDS__) || (defined(HELLSPAWN) && defined(__3DS__)) /* NDS-MP2 + HS3DS-UDS */
 	proto.prepare_host(false);
 #endif
 
