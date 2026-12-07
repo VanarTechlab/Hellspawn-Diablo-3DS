@@ -1,6 +1,6 @@
 # Hellspawn: Diablo 3DS
 
-Port gratuito de **Diablo** para **Nintendo 3DS** (todos los modelos; más fluido en New 3DS), por **Vanar** ([VanarTechlab](https://www.youtube.com/@VanarTechlab)).
+Port gratuito de **Diablo** para **Nintendo 3DS** (todos los modelos: ~50 FPS en New 3DS, ~20 FPS en 3DS / 3DS XL / 2DS), por **Vanar** ([VanarTechlab](https://www.youtube.com/@VanarTechlab)).
 Basado en [DevilutionX](https://github.com/diasurgical/devilutionX) y en [Hellspawn – Diablo DSi](https://github.com/VanarTechlab/Hellspawn-Diablo-DSI).
 Web: <https://vanartechlab.pages.dev/hellspawn3ds/>
 
@@ -12,7 +12,7 @@ Web: <https://vanartechlab.pages.dev/hellspawn3ds/>
 La versión lista para jugar está en **[Releases](https://github.com/VanarTechlab/Hellspawn-Diablo-3DS/releases)**
 (`.cia` para el menú HOME y `.3dsx` para el Homebrew Launcher). Es gratis y lo será siempre.
 **No incluye archivos de Blizzard**: copia tu propio `DIABDAT.MPQ` a `sdmc:/3ds/devilutionx/`.
-Requiere una 3DS / 2DS con firmware personalizado; en New 3DS / New 2DS XL va más fluido.
+Requiere una 3DS / 2DS con firmware personalizado; en New 3DS / New 2DS XL va más fluido (~50 FPS), en los modelos viejos a ~20 FPS.
 
 ## Qué tiene
 
@@ -21,10 +21,11 @@ Requiere una 3DS / 2DS con firmware personalizado; en New 3DS / New 2DS XL va m�
   La táctil solo toca botones y objetos: el personaje no se mueve con ella.
 - Descripción de objetos arriba, barra de experiencia verde, aviso de subida de nivel, cargas panorámicas.
 - Conversión de imagen en el segundo núcleo de la New 3DS (~50 fps en partida).
+- Modelos viejos (3DS, 3DS XL, 2DS): pantalla de arriba a 400 px, conversión en el núcleo 1, color de 16 bits y dibujo recortado al área visible (~20 fps); cinemáticas fluidas.
 - Cambios de juego de Hellspawn: misiones nuevas (bosque, guarida del Carnicero con cinemática),
   frases del héroe, oro automático, XP compartida, regla PAZ/PVP.
 - Extras: Cinemáticas, Soundtrack, BestiarioDex, idioma Español/English, créditos 3DS.
-- Voces al cerrar/abrir la tapa. Multijugador TCP entre consolas con Hellspawn.
+- Voces al cerrar/abrir la tapa. Multijugador 3DS local (sin router, hasta 4, viejos y New juntos) y TCP entre consolas con Hellspawn.
 
 ## Código
 
@@ -68,5 +69,5 @@ Las donaciones son voluntarias y no desbloquean nada: <https://vanar-techlab-sho
 
 ---
 
-*English:* Free, non-commercial Diablo port (DevilutionX) for Nintendo 3DS (smoother on New 3DS). Bring your own `DIABDAT.MPQ`.
+*English:* Free, non-commercial Diablo port (DevilutionX) for Nintendo 3DS (all models: ~50 FPS on New 3DS, ~20 FPS on old 3DS/2DS). Bring your own `DIABDAT.MPQ`.
 This is a modified version of DevilutionX; see `MODIFICACIONES.md`. Not affiliated with Blizzard.

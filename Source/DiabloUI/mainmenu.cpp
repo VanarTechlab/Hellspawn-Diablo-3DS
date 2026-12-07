@@ -809,7 +809,7 @@ void MainmenuLoad(const char *name)
 #ifdef __3DS__ /* HS3DS-VERSION2: filas 480-959 = pantalla de abajo (a la mitad) */
 	if (NdsMenuMode == 0) {
 		const SDL_Rect rectV = { 12, 960 - 46, 200, 40 };
-		vecMainMenuDialog.push_back(std::make_unique<UiArtText>("V1.0.5" /* HS3DS-V101 + HS3DS-V102 + HS3DS-V105 */, rectV, UiFlags::FontSize30 | UiFlags::ColorUiSilver));
+		vecMainMenuDialog.push_back(std::make_unique<UiArtText>("V1.0.6" /* HS3DS-V101 + HS3DS-V102 + HS3DS-V105 + HS3DS-V106 */, rectV, UiFlags::FontSize30 | UiFlags::ColorUiSilver));
 	}
 #endif
 #else

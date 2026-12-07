@@ -4,6 +4,10 @@
 #include <cstring>
 
 #include <mpqfs/mpqfs.h>
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-VID7f: medicion (dx.cpp) */
+extern "C" unsigned nds_usec(void);
+extern "C" void nds_prof_add(int which, unsigned us);
+#endif
 
 #ifdef USE_SDL3
 #include <SDL3/SDL.h>
@@ -232,6 +236,9 @@ static SizeType SDLCALL MpqStream_Read(SDL_RWops *rw, void *ptr,
 	size_t totalBytes = static_cast<size_t>(size) * static_cast<size_t>(maxnum);
 	size_t n = 0;
 	const mpqfs_error_code code = mpqfs_stream_read(ctx->stream, ptr, totalBytes, &n);
+#if defined(HELLSPAWN) && defined(__3DS__)
+	nds_prof_add(13, 1); /* HS3DS-VID7g + HS3DS-VID9: solo se cuentan las lecturas */
+#endif
 	if (code != MPQFS_OK) {
 		SDL_SetError("%s", mpqfs_error_message(code));
 		return 0;

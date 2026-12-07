@@ -20,8 +20,12 @@
 #include <string>
 
 #ifndef HS3DS_RED_LOG
-#define HS3DS_RED_LOG 0 /* 1 = registro en sdmc:/3ds/devilutionx/red_anfitrion.txt / red_invitado.txt */
+#define HS3DS_RED_LOG 0 /* HS3DS-V106LOG + HS3DS-RED2 (APAGAR antes de publicar) | 1 = registro en sdmc:/3ds/devilutionx/red_anfitrion.txt / red_invitado.txt */
 #endif
+
+namespace devilution {
+bool HsIsOld(); /* HS3DS-RED1a (dx.cpp) */
+}
 
 namespace devilution::net {
 
@@ -35,7 +39,7 @@ constexpr size_t PktSize = 1024;
 constexpr size_t HeaderSize = 10;
 constexpr size_t FragPayload = PktSize - HeaderSize;
 constexpr size_t MaxInFlight = 32; // fragmentos sin acuse como mucho
-constexpr uint32_t ResendMs = 120;
+constexpr uint32_t ResendMs = 200; /* HS3DS-RED5 (antes 120) */
 constexpr uint32_t KeepAliveMs = 100; // trama vacia (con acuse y sesion) si no hay nada que mandar
 constexpr uint32_t ScanEveryMs = 1500;
 constexpr uint32_t StatusEveryMs = 250;
@@ -381,10 +385,15 @@ void TearDown()
 	NetLog("red cerrada");
 }
 
+u64 TmSvc = 0, TmSend = 0, TmPull = 0, TmNow = 0; /* HS3DS-RED10: tiempos (ticks) */
+uint32_t NmSend = 0, NmPull = 0;
 void Transmit(uint8_t id, const uint8_t *f, size_t len)
 {
 	const u16 dst = CurRole == Role::Host ? static_cast<u16>(id) : static_cast<u16>(UDS_HOST_NETWORKNODEID);
+	const u64 tmS0 = svcGetSystemTick(); /* HS3DS-RED10a */
 	const Result r = udsSendTo(dst, Channel, UDS_SENDFLAG_Default, f, len);
+	TmSend += svcGetSystemTick() - tmS0;
+	NmSend++;
 	if (UDS_CHECK_SENDTO_FATALERROR(r))
 		StatTxErr++;
 	else
@@ -399,7 +408,11 @@ void ReceiveAll()
 	for (int k = 0; k < 64; k++) {
 		size_t got = 0;
 		u16 src = 0;
-		if (R_FAILED(udsPullPacket(&Ctx, RxBuf, sizeof(RxBuf), &got, &src)) || got == 0)
+		const u64 tmP0 = svcGetSystemTick(); /* HS3DS-RED10b */
+		const Result rp = udsPullPacket(&Ctx, RxBuf, sizeof(RxBuf), &got, &src);
+		TmPull += svcGetSystemTick() - tmP0;
+		NmPull++;
+		if (R_FAILED(rp) || got == 0)
 			break;
 		if (src < NumIds)
 			HandleFrame(static_cast<uint8_t>(src), RxBuf, std::min<size_t>(got, PktSize));
@@ -537,6 +550,14 @@ void ClientStep()
 		LastStatusMs = now;
 		udsConnectionStatus st;
 		const bool ok = R_SUCCEEDED(udsGetConnectionStatus(&st)) && (st.node_bitmask & 1) != 0 && st.cur_NetworkNodeID != 0;
+		static int fallos = 0; /* HS3DS-RED4: 3 consultas fallidas seguidas */
+		if (ok) {
+			fallos = 0;
+		} else if (++fallos < 3) {
+			break;
+		} else {
+			fallos = 0;
+		}
 		if (!ok) {
 			NetLog("cliente: conexion perdida");
 			SoftLose(1);
@@ -551,16 +572,33 @@ void ClientStep()
 	}
 }
 
+uint32_t StatSvc = 0; /* HS3DS-RED1: pasadas del servicio */
 void Service()
 {
 	if (InService || CurRole == Role::None || UdsState != 1)
 		return;
+	{ /* HS3DS-RED1: en los modelos viejos, como mucho una pasada cada 10 ms */
+		static uint32_t lastRun = 0;
+		static int old = -1;
+		if (old < 0)
+			old = HsIsOld() ? 1 : 0;
+		const uint32_t nowSvc = NowMs();
+		if (old == 1 && lastRun != 0 && nowSvc - lastRun < 10)
+			return;
+		lastRun = nowSvc;
+		StatSvc++;
+	}
+	const u64 tmV0 = svcGetSystemTick(); /* HS3DS-RED10c */
 	InService = true;
 	static uint32_t lastStat = 0;
 	if (NowMs() - lastStat >= 30000) {
 		lastStat = NowMs();
-		NetLog("resumen: enviadas %u (errores %u) recibidas %u", static_cast<unsigned>(StatTx), static_cast<unsigned>(StatTxErr),
-		    static_cast<unsigned>(StatRx));
+		NetLog("resumen: enviadas %u (errores %u) recibidas %u | pasadas %u", static_cast<unsigned>(StatTx), static_cast<unsigned>(StatTxErr),
+		    static_cast<unsigned>(StatRx), static_cast<unsigned>(StatSvc)); /* HS3DS-RED1b */
+		NetLog("tiempo (ms): servicio %u | radio enviar %u (%u veces) recibir %u (%u veces) | envio inmediato %u", /* HS3DS-RED10g */
+		    static_cast<unsigned>(TmSvc / (SYSCLOCK_ARM11 / 1000)), static_cast<unsigned>(TmSend / (SYSCLOCK_ARM11 / 1000)),
+		    static_cast<unsigned>(NmSend), static_cast<unsigned>(TmPull / (SYSCLOCK_ARM11 / 1000)), static_cast<unsigned>(NmPull),
+		    static_cast<unsigned>(TmNow / (SYSCLOCK_ARM11 / 1000)));
 	}
 	if (CurRole == Role::Host)
 		HostStep();
@@ -577,6 +615,7 @@ void Service()
 	}
 	FlushLog();
 	InService = false;
+	TmSvc += svcGetSystemTick() - tmV0; /* HS3DS-RED10d */
 }
 
 void SetRole(Role r)
@@ -656,12 +695,33 @@ bool PeerUsable(uint8_t id)
 }
 } // namespace
 
+namespace {
+/** HS3DS-RED3: manda ya lo que haya en cola (sin recibir ni consultar la radio) */
+void SendNow()
+{
+	if (InService || CurRole == Role::None || UdsState != 1)
+		return;
+	const u64 tmN0 = svcGetSystemTick(); /* HS3DS-RED10e */
+	InService = true;
+	if (CurRole == Role::Host && HState == HostState::Ready) {
+		for (uint8_t id = 2; id < NumIds; id++)
+			if (Peers[id].active && LostAt[id] == 0 && !Peers[id].pending.empty())
+				SendToPeer(id);
+	} else if (CurRole == Role::Client && CState == ClientState::Connected && Peers[1].active && !Peers[1].pending.empty()) {
+		SendToPeer(1);
+	}
+	InService = false;
+	TmNow += svcGetSystemTick() - tmN0; /* HS3DS-RED10f */
+}
+} // namespace
+
 std::expected<void, PacketError> protocol_uds::send(const endpoint &peer, const buffer_t &data)
 {
 	if (!PeerUsable(peer.id))
 		return std::unexpected(PacketError("3DS local: companero no conectado"));
 	QueueReliable(peer.id, data);
 	Service();
+	SendNow(); /* HS3DS-RED3 */
 	return {};
 }
 

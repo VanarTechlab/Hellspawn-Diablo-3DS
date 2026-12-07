@@ -61,9 +61,9 @@ AccessControlInfo:
   MemoryType                    : Application # Application/System/Base
   SystemMode                    : 80MB # 64MB(Default)/96MB/80MB/72MB/32MB
   IdealProcessor                : 0
-  AffinityMask                  : 1
+  AffinityMask                  : 3 # HS3DS-OLD7: nucleos 0 y 1 (modelos viejos)
   Priority                      : 16
-  MaxCpu                        : 0x9E # Default
+  MaxCpu                        : 0xD0 # HS3DS-OLD9: hasta 80 % del nucleo 1 (0x9E = 30 %)
   HandleTableSize               : 0x200
   DisableDebug                  : false
   EnableForceDebug              : false

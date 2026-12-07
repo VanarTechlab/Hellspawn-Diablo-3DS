@@ -5,7 +5,13 @@
 #include <cstring>
 #include <optional>
 #include <vector> /* HS3DS-VIDEO2 */
+#include <new> /* HS3DS-VID8c */
+#include <algorithm>
 #include "game_mode.hpp" /* HS3DS-VIDEO3 */
+extern "C" bool HsVidPresentAsync(const unsigned char *px, int pitch, int w, int h, const void *colors); /* HS3DS-VID5e (dx.cpp) */
+extern "C" unsigned nds_usec(void); /* HS3DS-VIDM (dx.cpp) */
+extern "C" void nds_prof_add(int which, unsigned us);
+extern "C" unsigned long long HsVidDecMax;
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_error.h>
@@ -196,8 +202,20 @@ bool SVidLoadNextFrame()
 
 	SVidFrameEnd += SVidFrameLength;
 
+#if defined(HELLSPAWN) && defined(__3DS__)
+	const unsigned hsD0 = nds_usec(); /* HS3DS-VIDM2 */
+#endif
 	Smacker_GetNextFrame(SVidHandle);
 	Smacker_GetFrame(SVidHandle, SVidFrameBuffer.get());
+#if defined(HELLSPAWN) && defined(__3DS__)
+	{
+		const unsigned hsD = nds_usec() - hsD0;
+		nds_prof_add(2, hsD);
+		nds_prof_add(11, 1);
+		if (hsD > HsVidDecMax)
+			HsVidDecMax = hsD;
+	}
+#endif
 
 	return true;
 }
@@ -245,6 +263,11 @@ extern "C" void nds_ui_frame_scaled(const unsigned char *pixels, int pitch, int 
 #endif
 bool BlitFrame()
 {
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-VID5f: modelos viejos, pantalla en el nucleo 1 */
+	if (HsVidPresentAsync(static_cast<const unsigned char *>(SVidSurface->pixels), SVidSurface->pitch,
+	        static_cast<int>(SVidWidth), static_cast<int>(SVidHeight), SVidPalette->colors))
+		return true;
+#endif
 #ifdef __NDS__
 	nds_ui_frame_scaled(static_cast<const unsigned char *>(SVidSurface->pixels), SVidSurface->pitch, static_cast<int>(SVidWidth), static_cast<int>(SVidHeight));
 	RenderPresent();
@@ -376,10 +399,131 @@ std::vector<uint8_t> HsVidMem;
 #endif
 #if defined(HELLSPAWN) && defined(__3DS__)
 void HsLog(const char *fmt, ...); /* HS3DS-REGISTRO (dx.cpp) */
+bool HsIsOld(); /* HS3DS-VID4a (dx.cpp) */
+#define HS_VID_SKIP_AUDIO (!HsIsOld()) /* HS3DS-VID4: en los viejos el sonido no se salta */
+#else
+#define HS_VID_SKIP_AUDIO true
+#endif
+#if defined(HELLSPAWN) && defined(__3DS__)
 #define HSLOG(...) HsLog(__VA_ARGS__)
 #else
 #define HSLOG(...) ((void)0)
 #endif
+#if defined(HELLSPAWN) && defined(__3DS__) && defined(USE_SDL1) /* HS3DS-VID8: lectura con bufer de 64 KB */
+struct HsBufRW {
+	SDL_RWops *src;
+	long filePos; /* posicion en el archivo del inicio de buf */
+	int pos;
+	int len;
+	uint8_t buf[64 * 1024];
+};
+
+int SDLCALL HsBufSeek(SDL_RWops *rw, int offset, int whence)
+{
+	auto *b = static_cast<HsBufRW *>(rw->hidden.unknown.data1);
+	long target;
+	if (whence == RW_SEEK_SET) {
+		target = offset;
+	} else if (whence == RW_SEEK_CUR) {
+		target = b->filePos + b->pos + offset;
+	} else {
+		const int r = SDL_RWseek(b->src, offset, whence);
+		if (r < 0)
+			return r;
+		b->filePos = r;
+		b->pos = 0;
+		b->len = 0;
+		return r;
+	}
+	if (target >= b->filePos && target <= b->filePos + b->len) {
+		b->pos = static_cast<int>(target - b->filePos);
+		return static_cast<int>(target);
+	}
+	const int r = SDL_RWseek(b->src, static_cast<int>(target), RW_SEEK_SET);
+	if (r < 0)
+		return r;
+	b->filePos = r;
+	b->pos = 0;
+	b->len = 0;
+	return r;
+}
+
+int SDLCALL HsBufRead(SDL_RWops *rw, void *ptr, int size, int maxnum)
+{
+	auto *b = static_cast<HsBufRW *>(rw->hidden.unknown.data1);
+	if (size <= 0 || maxnum <= 0)
+		return 0;
+	const int total = size * maxnum;
+	auto *out = static_cast<uint8_t *>(ptr);
+	int got = 0;
+	while (got < total) {
+		if (b->pos >= b->len) {
+			b->filePos += b->len;
+			b->pos = 0;
+			b->len = 0;
+			if (total - got >= static_cast<int>(sizeof(b->buf))) { /* lectura grande: directa */
+				const int n = SDL_RWread(b->src, out + got, 1, total - got);
+				if (n <= 0)
+					break;
+				got += n;
+				b->filePos += n;
+				continue;
+			}
+			const int n = SDL_RWread(b->src, b->buf, 1, static_cast<int>(sizeof(b->buf)));
+			if (n <= 0)
+				break;
+			b->len = n;
+		}
+		const int c = std::min(b->len - b->pos, total - got);
+		std::memcpy(out + got, b->buf + b->pos, c);
+		b->pos += c;
+		got += c;
+	}
+	return got / size;
+}
+
+int SDLCALL HsBufWrite(SDL_RWops *, const void *, int, int)
+{
+	return 0;
+}
+
+int SDLCALL HsBufClose(SDL_RWops *rw)
+{
+	auto *b = static_cast<HsBufRW *>(rw->hidden.unknown.data1);
+	int r = 0;
+	if (b != nullptr) {
+		r = SDL_RWclose(b->src);
+		delete b;
+	}
+	SDL_FreeRW(rw);
+	return r;
+}
+
+SDL_RWops *HsBufferedRW(SDL_RWops *src)
+{
+	auto *b = new (std::nothrow) HsBufRW;
+	if (b == nullptr)
+		return src;
+	SDL_RWops *rw = SDL_AllocRW();
+	if (rw == nullptr) {
+		delete b;
+		return src;
+	}
+	b->src = src;
+	b->pos = 0;
+	b->len = 0;
+	b->filePos = SDL_RWtell(src);
+	if (b->filePos < 0)
+		b->filePos = 0;
+	rw->seek = HsBufSeek;
+	rw->read = HsBufRead;
+	rw->write = HsBufWrite;
+	rw->close = HsBufClose;
+	rw->hidden.unknown.data1 = b;
+	return rw;
+}
+#endif
+
 bool SVidPlayBegin(const char *filename, int flags)
 {
 	HSLOG("video empieza %s", filename); /* HS3DS-REGISTRO */
@@ -425,6 +569,10 @@ bool SVidPlayBegin(const char *filename, int flags)
 			}
 		}
 	}
+#endif
+#if defined(HELLSPAWN) && defined(__3DS__) && defined(USE_SDL1) /* HS3DS-VID8b */
+	if (videoStream != nullptr && HsVidMem.empty() && HsIsOld())
+		videoStream = HsBufferedRW(videoStream);
 #endif
 	SVidHandle = Smacker_Open(videoStream);
 	if (!SVidHandle.isValid) {
@@ -576,7 +724,7 @@ bool SVidPlayContinue()
 	}
 #endif
 
-	if (NdsAllowFrameSkip && GetTicksSmk() >= SVidFrameEnd + HsSkipMargin) {
+	if (NdsAllowFrameSkip && HS_VID_SKIP_AUDIO && GetTicksSmk() >= SVidFrameEnd + HsSkipMargin) { /* HS3DS-VID4b */
 #if defined(USE_SDL3) && !defined(NOSOUND)
 		if (ShouldPushAudioData()) SDL_ClearAudioStream(SVidAudioStream);
 #endif
@@ -605,11 +753,20 @@ bool SVidPlayContinue()
 #endif
 
 	if (NdsAllowFrameSkip && GetTicksSmk() >= SVidFrameEnd + HsSkipMargin) {
+#if defined(HELLSPAWN) && defined(__3DS__)
+		nds_prof_add(5, 1); /* HS3DS-VIDM3: imagen saltada */
+#endif
 		return SVidLoadNextFrame(); // Skip video if the system is to slow
 	}
 
+#if defined(HELLSPAWN) && defined(__3DS__)
+	const unsigned hsB0 = nds_usec(); /* HS3DS-VIDM3 */
+#endif
 	if (!BlitFrame())
 		return false;
+#if defined(HELLSPAWN) && defined(__3DS__)
+	nds_prof_add(3, nds_usec() - hsB0);
+#endif
 
 	const uint64_t now = GetTicksSmk();
 	if (now < SVidFrameEnd) {

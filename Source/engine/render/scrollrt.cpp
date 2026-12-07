@@ -44,6 +44,7 @@ extern uint64_t HsPerfMiniSum; /* HS3DS-MEDIR (dx.cpp) */
 extern bool HsFriendlyReq; /* HS3DS-PAZPVP (events.cpp) */
 std::string HsUniqueItemText(); /* HS3DS-UNICO (items.cpp) */
 bool HsCropActive(); /* HS3DS-ZOOM7 (dx.cpp) */
+bool HsIsOld(); /* HS3DS-OLD16a (dx.cpp) */
 int HsCropW();
 int HsCropH();
 inline Rectangle HsCropRect() /* zona del mundo que se ve arriba */
@@ -1358,14 +1359,27 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DunRenderStats.clear();
 #endif
 
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-OLD16: modelos viejos, pintar solo el recuadro que se ve */
+#ifndef HS3DS_RECORTE
+#define HS3DS_RECORTE 1
+#endif
+	const bool hsRecorte = HS3DS_RECORTE && HsIsOld() && HsCropActive()
+	    && !*GetOptions().Graphics.perPixelLighting && !*GetOptions().Graphics.zoom;
+	const Rectangle hsRc = HsCropRect();
+	const Surface hsOut = hsRecorte ? out.subregion(hsRc.position.x, hsRc.position.y, hsRc.size.width, hsRc.size.height) : out;
+	if (hsRecorte) /* el origen pasa a la esquina del recuadro: todo queda en el mismo sitio */
+		offset -= Displacement { hsRc.position.x, hsRc.position.y };
+#else
+	const Surface &hsOut = out;
+#endif
 	Lightmap lightmap = Lightmap::build(*GetOptions().Graphics.perPixelLighting, position, Point {} + offset,
 	    gnScreenWidth, gnViewportHeight, rows, columns,
-	    out.at(0, 0), out.pitch(), LightTables, FullyLitLightTable, FullyDarkLightTable,
+	    hsOut.at(0, 0), hsOut.pitch(), LightTables, FullyLitLightTable, FullyDarkLightTable,
 	    dLight, MicroTileLen);
 
-	DrawFloor(out, lightmap, position, Point {} + offset, rows, columns);
-	DrawTileContent(out, lightmap, position, Point {} + offset, rows, columns);
-	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
+	DrawFloor(hsOut, lightmap, position, Point {} + offset, rows, columns);
+	DrawTileContent(hsOut, lightmap, position, Point {} + offset, rows, columns);
+	DrawOOB(hsOut, lightmap, position, Point {} + offset, rows, columns);
 
 	if (*GetOptions().Graphics.zoom) {
 		Zoom(fullOut.subregionY(0, gnViewportHeight));

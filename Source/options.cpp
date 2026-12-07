@@ -50,6 +50,9 @@
 #include "utils/utf8.hpp"
 
 namespace devilution {
+#if defined(HELLSPAWN) && defined(__3DS__)
+bool HsIsOld(); /* HS3DS-OLD15 (dx.cpp) */
+#endif
 
 #ifndef DEFAULT_AUDIO_SAMPLE_RATE
 #define DEFAULT_AUDIO_SAMPLE_RATE 22050
@@ -236,6 +239,10 @@ void LoadOptions()
 #endif
 #if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-XP: barra de experiencia siempre visible */
 	options.Gameplay.experienceBar.SetValue(true);
+#endif
+#if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-OLD15: modelos viejos, luz por pixel apagada */
+	if (HsIsOld())
+		options.Graphics.perPixelLighting.SetValue(false);
 #endif
 
 	ini->getUtf8Buf("Hellfire", "SItem", options.Hellfire.szItem, sizeof(options.Hellfire.szItem));

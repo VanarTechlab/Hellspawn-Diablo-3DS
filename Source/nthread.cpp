@@ -4,6 +4,10 @@
  * Implementation of functions for managing game ticks.
  */
 #include "nthread.h"
+extern "C" int HsIsOldC(); /* HS3DS-RED8a (dx.cpp) */
+#if defined(HELLSPAWN) && defined(__3DS__)
+extern "C" void HsNetThreadPrio(); /* HS3DS-RED6 (dx.cpp) */
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +51,9 @@ SdlThread Thread;
 
 void NthreadHandler()
 {
+#if defined(HELLSPAWN) && defined(__3DS__)
+	HsNetThreadPrio(); /* HS3DS-RED6: modelos viejos, prioridad alta para que los turnos salgan a tiempo */
+#endif
 	if (!nthread_should_run) {
 		return;
 	}
@@ -62,6 +69,10 @@ void NthreadHandler()
 		if (nthread_recv_turns())
 			delta = last_tick - SDL_GetTicks();
 		MemCrit.unlock();
+#if defined(HELLSPAWN) && defined(__3DS__)
+		if (delta < 2 && HsIsOldC() != 0) /* HS3DS-RED8: dormir siempre un poco (hilo de prioridad alta) */
+			delta = 2;
+#endif
 		if (delta > 0)
 			SDL_Delay(delta);
 		if (!nthread_should_run)

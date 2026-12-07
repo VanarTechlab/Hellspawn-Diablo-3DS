@@ -959,17 +959,24 @@ void RunGameLoop(interface_mode uMsg)
 
 		ProcessGameMessagePackets();
 		this_sdl_thread::yield();
-#ifdef __NDS__ /* NDS-PROF */
+#if defined(__NDS__) || defined(__3DS__) /* NDS-PROF + HS3DS-PROF2 */
 		const unsigned ndsProfT0 = nds_usec();
 #endif
 		if (game_loop(gbGameLoopStartup))
 			diablo_color_cyc_logic();
-#ifdef __NDS__
+#if defined(__NDS__) || defined(__3DS__)
 		nds_prof_add(0, nds_usec() - ndsProfT0);
 #endif
 		gbGameLoopStartup = false;
-		if (drawGame)
+		if (drawGame) {
+#ifdef __3DS__
+			const unsigned hsProfD = nds_usec(); /* HS3DS-PROF2: dibujo total */
+#endif
 			DrawAndBlit();
+#ifdef __3DS__
+			nds_prof_add(4, nds_usec() - hsProfD);
+#endif
+		}
 #ifdef GPERF_HEAP_FIRST_GAME_ITERATION
 		if (run_game_iteration++ == 0)
 			HeapProfilerDump("first_game_iteration");
@@ -3562,10 +3569,16 @@ bool game_loop(bool bStartup)
 
 	for (unsigned i = 0; i < wait; i++) {
 		if (!multi_handle_delta()) {
+#ifdef __3DS__
+			nds_prof_add(15, 1); /* HS3DS-RED7: esperando turnos */
+#endif
 			TimeoutCursor(true);
 			return false;
 		}
 		TimeoutCursor(false);
+#ifdef __3DS__
+		nds_prof_add(14, 1); /* HS3DS-RED7: paso de la partida */
+#endif
 		GameLogic();
 		ClearLastSentPlayerCmd();
 

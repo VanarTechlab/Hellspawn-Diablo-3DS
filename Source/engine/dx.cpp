@@ -305,10 +305,21 @@ void UpdateOutputSurface()
 #if defined(HELLSPAWN) && defined(__3DS__) /* HS3DS-WIDE: salida propia, arriba en modo ancho 800x240 */
 /* HS3DS-WIDE2: se escribe en el formato que tenga cada pantalla (la SDL lo cambia al cambiar de modo) */
 bool HsIsProgress(); /* HS3DS-PANT6 (interfac.cpp) */
-#define HS3DS_LOGS2 0 /* HS3DS-SINLOG3: 1 = escribir hs_rendimiento.txt */
+#define HS3DS_LOGS2 0 /* HS3DS-V106LOG + HS3DS-SINLOG3 + HS3DS-OLD5: 1 = escribir hs_rendimiento.txt (APAGAR antes de publicar) */
 void HsLog(const char *fmt, ...); /* HS3DS-REGISTRO */
 uint64_t HsPerfMiniSum = 0; /* HS3DS-MEDIR (lo suma scrollrt.cpp) */
 bool HsMenuBottom = false; /* HS3DS-MENUS: el BestiarioDex usa la pantalla de abajo */
+extern "C" unsigned long long HsVidDecMax; /* HS3DS-VIDM7 */
+extern "C" unsigned long long HsProfUs[16]; /* HS3DS-VID7a + HS3DS-PROF3: microsegundos acumulados (nds_prof_add) */
+bool HsIsOld() /* HS3DS-OLD12: true en 3DS, 3DS XL y 2DS (no New) */
+{
+	static int v = -1;
+	if (v < 0) {
+		bool esNew = false;
+		v = (R_SUCCEEDED(APT_CheckNew3DS(&esNew)) && !esNew) ? 1 : 0;
+	}
+	return v == 1;
+}
 bool HsNarrow() /* HS3DS-EMU: true = pantalla de arriba en modo normal de 400 px (emuladores) */
 {
 	static int v = -1;
@@ -317,6 +328,10 @@ bool HsNarrow() /* HS3DS-EMU: true = pantalla de arriba en modo normal de 400 px
 		v = f != nullptr ? 1 : 0;
 		if (f != nullptr)
 			std::fclose(f);
+		/* HS3DS-OLD: en los modelos antiguos (3DS, 3DS XL, 2DS) se usa el modo de 400 px */
+		bool esNew = false;
+		if (R_SUCCEEDED(APT_CheckNew3DS(&esNew)) && !esNew)
+			v = 1;
 	}
 	return v == 1;
 }
@@ -387,6 +402,41 @@ void HsBlitAny(GSPGPU_FramebufferFormat f, uint8_t *fb, const uint8_t *px, int p
 	case 4: HsBlit<4>(fb, px, pitch, sx0, sy0, sw, sh, dx0, dy0, dw, dh); break;
 	case 3: HsBlit<3>(fb, px, pitch, sx0, sy0, sw, sh, dx0, dy0, dw, dh); break;
 	default: HsBlit<2>(fb, px, pitch, sx0, sy0, sw, sh, dx0, dy0, dw, dh); break;
+	}
+}
+
+/* HS3DS-VID1: copia escalada rapida (videos): tablas de posiciones y lectura por filas */
+template <int BPP>
+void HsBlitFast(uint8_t *fb, const uint8_t *px, int pitch, int sw, int sh, int dx0, int dy0, int dw, int dh)
+{
+	static int sxT[800];
+	static int syT[240];
+	if (dw > 800)
+		dw = 800;
+	if (dh > 240)
+		dh = 240;
+	for (int x = 0; x < dw; x++)
+		sxT[x] = x * sw / dw;
+	for (int y = 0; y < dh; y++)
+		syT[y] = y * sh / dh;
+	for (int xb = 0; xb < dw; xb += 16) {
+		const int n = std::min(16, dw - xb);
+		const int *sxb = sxT + xb;
+		for (int y = 0; y < dh; y++) {
+			const uint8_t *row = px + syT[y] * pitch;
+			int idx = (dx0 + xb) * 240 + 239 - (dy0 + y);
+			for (int i = 0; i < n; i++, idx += 240)
+				HsPut<BPP>(fb, idx, HsLut[row[sxb[i]]]);
+		}
+	}
+}
+
+void HsBlitFastAny(GSPGPU_FramebufferFormat f, uint8_t *fb, const uint8_t *px, int pitch, int sw, int sh, int dx0, int dy0, int dw, int dh)
+{
+	switch (HsBpp(f)) {
+	case 4: HsBlitFast<4>(fb, px, pitch, sw, sh, dx0, dy0, dw, dh); break;
+	case 3: HsBlitFast<3>(fb, px, pitch, sw, sh, dx0, dy0, dw, dh); break;
+	default: HsBlitFast<2>(fb, px, pitch, sw, sh, dx0, dy0, dw, dh); break;
 	}
 }
 
@@ -715,16 +765,26 @@ void HsDrawXpBar(GSPGPU_FramebufferFormat f, uint8_t *bot, int fill)
 }
 
 /* HS3DS-ZOOM: mundo 640x384 -> 800x240 (columnas x0,8; 2 filas mezcladas cada 1,6 filas) */
+Result HsCore1Res = 0; /* HS3DS-OLD8b: APT_SetAppCpuTimeLimit */
+int HsCore1Hilo = -1;   /* -1 no probado, 0 fallo, 1 creado */
+int HsCore1Pct = 0;     /* HS3DS-OLD10b: % del nucleo 1 conseguido */
+bool HsMpCore1Off = false; /* HS3DS-RED11a: multijugador en los viejos: sin hilo en el nucleo 1 */
+bool HsTopBuf400 = false; /* HS3DS-OLD2 + HS3DS-OLD6: HsTopBuf ya tiene 400 columnas (modo 400 px) */
 template <int BPP, GSPGPU_FramebufferFormat F>
 void HsWorldScale(uint8_t *fb, const uint8_t *px, int pitch, int cx, int cy, int cw, int ch) /* HS3DS-ZOOM3 */
 {
-	for (int xb = 0; xb < 800; xb += 16) {
+	const int ow = HsNarrow() ? 400 : 800; /* HS3DS-OLD2: columnas de salida */
+	static int sxTab[800];                  /* HS3DS-OLD3: columna de origen de cada columna de salida */
+	for (int x = 0; x < ow; x++)
+		sxTab[x] = x * cw / ow;
+	for (int xb = 0; xb < ow; xb += 16) {
+		const int *sxb = sxTab + xb;
 		for (int y = 0; y < 240; y++) {
 			const uint8_t *r0 = px + (cy + y * ch / 240) * pitch + cx;
 			const uint8_t *r1 = r0 + pitch;
 			int idx = xb * 240 + 239 - y;
 			for (int i = 0; i < 16; i++, idx += 240) {
-				const int sx = (xb + i) * cw / 800;
+				const int sx = sxb[i];
 				HsPut<BPP>(fb, idx, HsAvg<F>(HsLut[r0[sx]], HsLut[r1[sx]]));
 			}
 		}
@@ -739,9 +799,9 @@ void HsWorldScaleAny(GSPGPU_FramebufferFormat f, SDL_Palette *pal, uint8_t *fb, 
 	const int cx = (640 - cw) / 2;
 	const int cy = (384 - ch) / 2;
 	switch (f) {
-	case GSP_RGB565_OES: HsSetLut(pal, f); HsWorldScale<2, GSP_RGB565_OES>(fb, px, pitch, cx, cy, cw, ch); break;
-	case GSP_RGBA8_OES: HsSetLut(pal, f); HsWorldScale<4, GSP_RGBA8_OES>(fb, px, pitch, cx, cy, cw, ch); break;
-	case GSP_BGR8_OES: HsSetLut(pal, f); HsWorldScale<3, GSP_BGR8_OES>(fb, px, pitch, cx, cy, cw, ch); break;
+	case GSP_RGB565_OES: HsSetLut(pal, f); HsWorldScale<2, GSP_RGB565_OES>(fb, px, pitch, cx, cy, cw, ch); HsTopBuf400 = HsNarrow(); /* HS3DS-OLD22 */ break;
+	case GSP_RGBA8_OES: HsSetLut(pal, f); HsWorldScale<4, GSP_RGBA8_OES>(fb, px, pitch, cx, cy, cw, ch); HsTopBuf400 = HsNarrow(); /* HS3DS-OLD24 */ break;
+	case GSP_BGR8_OES: HsSetLut(pal, f); HsWorldScale<3, GSP_BGR8_OES>(fb, px, pitch, cx, cy, cw, ch); HsTopBuf400 = HsNarrow(); /* HS3DS-OLD23 */ break;
 	default: HsSetLut(pal, f); HsBlitAny(f, fb, px, pitch, cx, cy, cw, ch, 0, 0, 800, 240); break;
 	}
 }
@@ -757,6 +817,11 @@ void HsTopOut(GSPGPU_FramebufferFormat f, uint8_t *fb)
 	const int bpp = HsBpp(f);
 	if (!HsNarrow()) {
 		std::memcpy(fb, HsTopBuf, 800 * 240 * bpp);
+		return;
+	}
+	if (HsTopBuf400) { /* HS3DS-OLD2b: el mundo ya viene a 400 columnas */
+		HsTopBuf400 = false;
+		std::memcpy(fb, HsTopBuf, 400 * 240 * bpp);
 		return;
 	}
 	const int col = 240 * bpp;
@@ -795,7 +860,15 @@ void HsConvertGame(const uint8_t *px, int pitch, SDL_Palette *pal, int xp, int m
 		HsWorldScaleAny(ft, pal, HsTopBuf, px, pitch);
 	}
 	/* abajo */
-	if (mode == 0) {
+	static unsigned hsBotN = 0; /* HS3DS-OLD14: modelos viejos, abajo uno de cada dos fotogramas */
+	static int hsBotMode = -1;
+	static GSPGPU_FramebufferFormat hsBotFmt = GSP_RGBA8_OES;
+	const bool saltarAbajo = HsIsOld() && (++hsBotN & 1) == 0 && mode == hsBotMode && fbo == hsBotFmt;
+	hsBotMode = mode;
+	hsBotFmt = fbo;
+	if (saltarAbajo) {
+		/* se repite HsBotBuf del fotograma anterior */
+	} else if (mode == 0) {
 		HsFastDown2Any(fbo, pal, HsBotBuf, px, pitch, 0, 480);
 		HsDrawXpBar(fbo, HsBotBuf, xp);
 	} else { /* HS3DS-PANELES */
@@ -919,8 +992,135 @@ void HsLidCheck()
 	}
 }
 
+/* HS3DS-VID5: modelos viejos: el video se manda a la pantalla desde el nucleo 1 */
+Thread HsVidThread = nullptr;
+LightEvent HsVidGo;
+LightEvent HsVidDone;
+uint8_t *HsVidSnap = nullptr;
+size_t HsVidSnapCap = 0;
+int HsVidW = 0;
+int HsVidH = 0;
+SDL_Color HsVidColors[256];
+bool HsVidTried = false;
+
+void HsVidPresentNow()
+{
+	if (gfxIsWide() == HsNarrow())
+		gfxSetWide(!HsNarrow());
+	const GSPGPU_FramebufferFormat ft = gfxGetScreenFormat(GFX_TOP);
+	const GSPGPU_FramebufferFormat fbo = gfxGetScreenFormat(GFX_BOTTOM);
+	const int sw = HsVidW;
+	const int sh = HsVidH;
+	int dw = sw * 240 * 2 / sh;
+	int dh = 240;
+	if (dw > 800) {
+		dw = 800;
+		dh = sh * 800 / (sw * 2);
+	}
+	SDL_Palette pal;
+	pal.ncolors = 256;
+	pal.colors = HsVidColors;
+	HsSetLut(&pal, ft);
+	if (HsNeedWait())
+		HsWaitVBlank();
+	std::memset(gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr), 0, 320 * 240 * HsBpp(fbo));
+	uint8_t *fbt = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+	if (HsNarrow()) {
+		if (dw < 800 || dh < 240)
+			std::memset(fbt, 0, 400 * 240 * HsBpp(ft));
+		HsBlitFastAny(ft, fbt, HsVidSnap, sw, sw, sh, (800 - dw) / 4, (240 - dh) / 2, dw / 2, dh);
+	} else {
+		if (dw < 800 || dh < 240)
+			std::memset(fbt, 0, 800 * 240 * HsBpp(ft));
+		HsBlitFastAny(ft, fbt, HsVidSnap, sw, sw, sh, (800 - dw) / 2, (240 - dh) / 2, dw, dh);
+	}
+	HsFinishFrame();
+}
+
+void HsVidMain(void *)
+{
+	for (;;) {
+		LightEvent_Wait(&HsVidGo);
+		HsVidPresentNow();
+		LightEvent_Signal(&HsVidDone);
+	}
+}
+
+void HsVidWaitIdle()
+{
+	if (HsVidThread != nullptr) {
+		LightEvent_Wait(&HsVidDone);
+		LightEvent_Signal(&HsVidDone);
+	}
+}
+
+bool HsVidAsync(const uint8_t *px, int pitch, int w, int h, const void *colors)
+{
+#ifndef HS3DS_VID_HILO
+#define HS3DS_VID_HILO 0 /* HS3DS-VID6: 0 = apagado (la descompresion iba mas lenta con el) */
+#endif
+	if (!HS3DS_VID_HILO || !HsIsOld() || px == nullptr || colors == nullptr || w <= 0 || h <= 0 || w > 1024 || h > 768)
+		return false;
+	if (!HsVidTried) {
+		HsVidTried = true;
+		LightEvent_Init(&HsVidGo, RESET_ONESHOT);
+		LightEvent_Init(&HsVidDone, RESET_ONESHOT);
+		LightEvent_Signal(&HsVidDone);
+		if (HsCore1Pct == 0) {
+			static const u32 pcts[] = { 80, 70, 60, 50 };
+			for (u32 pc : pcts) {
+				if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(pc))) {
+					HsCore1Pct = static_cast<int>(pc);
+					break;
+				}
+			}
+		}
+		if (HsCore1Pct >= 50)
+			HsVidThread = threadCreate(HsVidMain, nullptr, 32 * 1024, 0x18, 1, true);
+	}
+	if (HsVidThread == nullptr)
+		return false;
+	HsWaitWorkerIdle(); /* el hilo de la partida no puede estar usando las pantallas */
+	LightEvent_Wait(&HsVidDone);
+	const size_t need = static_cast<size_t>(w) * h;
+	if (need > HsVidSnapCap) {
+		std::free(HsVidSnap);
+		HsVidSnap = static_cast<uint8_t *>(std::malloc(need));
+		HsVidSnapCap = HsVidSnap != nullptr ? need : 0;
+		if (HsVidSnap == nullptr) {
+			LightEvent_Signal(&HsVidDone);
+			return false;
+		}
+	}
+	for (int y = 0; y < h; y++)
+		std::memcpy(HsVidSnap + static_cast<size_t>(y) * w, px + static_cast<size_t>(y) * pitch, w);
+	HsVidW = w;
+	HsVidH = h;
+	std::memcpy(HsVidColors, colors, sizeof(HsVidColors));
+	LightEvent_Signal(&HsVidGo);
+	return true;
+}
+
 void HsCtrPresent(SDL_Surface *s)
 {
+	HsVidWaitIdle(); /* HS3DS-VID5b */
+	{ /* HS3DS-RED11: multijugador en los viejos: el nucleo 1 para la radio del sistema */
+		const bool mpOld = HsIsOld() && gbIsMultiplayer && HsCore1Pct > 0;
+		if (mpOld && !HsMpCore1Off) {
+			HsWaitWorkerIdle();
+			APT_SetAppCpuTimeLimit(10);
+			HsMpCore1Off = true;
+		} else if (!mpOld && HsMpCore1Off) {
+			HsWaitWorkerIdle();
+			APT_SetAppCpuTimeLimit(static_cast<u32>(HsCore1Pct));
+			HsMpCore1Off = false;
+		}
+	}
+	if (HsIsOld() && (gfxGetScreenFormat(GFX_TOP) != GSP_RGB565_OES || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)) {
+		HsWaitWorkerIdle(); /* HS3DS-OLD13: 16 bits en los modelos viejos (el hilo tiene que estar parado) */
+		gfxSetScreenFormat(GFX_TOP, GSP_RGB565_OES);
+		gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
+	}
 	HsLcdCheck(s);
 	HsLidCheck(); /* HS3DS-TAPA */
 	{ /* HS3DS-REGISTRO: cada 60 fotogramas */
@@ -945,8 +1145,28 @@ void HsCtrPresent(SDL_Surface *s)
 		LightEvent_Signal(&HsDone);
 		if (HsSnap != nullptr)
 			HsWorker = threadCreate(HsWorkerMain, nullptr, 64 * 1024, 0x18, 2, true); /* nucleo 2 (solo New 3DS) */
+#ifndef HS3DS_OLD_CORE1
+#define HS3DS_OLD_CORE1 1
+#endif
+		if (HS3DS_OLD_CORE1 && HsSnap != nullptr && HsWorker == nullptr) { /* HS3DS-OLD4: modelos viejos, nucleo 1 */
+			bool esNew = false;
+			APT_CheckNew3DS(&esNew);
+			if (!esNew) {
+				static const u32 pcts[] = {80, 70, 60, 50, 30}; /* HS3DS-OLD10 */
+				for (u32 pc : pcts) {
+					HsCore1Res = APT_SetAppCpuTimeLimit(pc); /* HS3DS-OLD8 */
+					if (R_SUCCEEDED(HsCore1Res)) {
+						HsCore1Pct = static_cast<int>(pc);
+						break;
+					}
+				}
+				if (HsCore1Pct >= 50) /* HS3DS-OLD11 */
+					HsWorker = threadCreate(HsWorkerMain, nullptr, 64 * 1024, 0x18, 1, true);
+				HsCore1Hilo = HsWorker != nullptr ? 1 : 0;
+			}
+		}
 	}
-	if (juego && HsWorker != nullptr) {
+	if (juego && HsWorker != nullptr && !HsMpCore1Off) { /* HS3DS-RED11b */
 		LightEvent_Wait(&HsDone); /* el fotograma anterior ya esta en pantalla */
 		HsPerfWorkSum += HsWorkerTicks;
 		for (int y = 0; y < 960; y++)
@@ -961,6 +1181,7 @@ void HsCtrPresent(SDL_Surface *s)
 		HsSnapCrop = false; /* HS3DS-ZOOM5 + ZOOM17: el zoom ya va en la imagen */
 		LightEvent_Signal(&HsGo);
 	} else if (juego) {
+		HsWaitWorkerIdle(); /* HS3DS-RED11c: por si el hilo aun estaba con el fotograma anterior */
 		HsSnapCrop = false; /* HS3DS-ZOOM6 + ZOOM18: el zoom ya va en la imagen */
 		HsConvertGame(px, pitch, s->format->palette, HsXpFill(), HsBottomMode(), HsUiOnTop()); /* sin nucleo 2 */
 	} else {
@@ -971,6 +1192,7 @@ void HsCtrPresent(SDL_Surface *s)
 		uint8_t *top = HsNarrow() ? HsTopBuf : gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr); /* HS3DS-EMU5 */
 		uint8_t *bot = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
 		std::memset(bot, 0, 320 * 240 * HsBpp(fbo));
+		bool hsVid400 = false; /* HS3DS-VID2: el video ya va a 400 columnas en la pantalla */
 		if (sw == 640 && sh == 960 && HsIsProgress()) {
 			HsStretchAny(ft, s->format->palette, top, px, pitch); /* HS3DS-CARGA2: carga a todo el ancho */
 		} else if (sw == 640 && sh == 960) {
@@ -986,12 +1208,20 @@ void HsCtrPresent(SDL_Surface *s)
 				dw = 800;
 				dh = sh * 800 / (sw * 2);
 			}
-			if (dw < 800 || dh < 240)
-				std::memset(top, 0, 800 * 240 * HsBpp(ft));
 			HsSetLut(s->format->palette, ft);
-			HsBlitAny(ft, top, px, pitch, 0, 0, sw, sh, (800 - dw) / 2, (240 - dh) / 2, dw, dh);
+			if (HsNarrow()) { /* HS3DS-VID2b: directo a 400 columnas */
+				uint8_t *fbt = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+				if (dw < 800 || dh < 240)
+					std::memset(fbt, 0, 400 * 240 * HsBpp(ft));
+				HsBlitFastAny(ft, fbt, px, pitch, sw, sh, (800 - dw) / 4, (240 - dh) / 2, dw / 2, dh);
+				hsVid400 = true;
+			} else {
+				if (dw < 800 || dh < 240)
+					std::memset(top, 0, 800 * 240 * HsBpp(ft));
+				HsBlitFastAny(ft, top, px, pitch, sw, sh, (800 - dw) / 2, (240 - dh) / 2, dw, dh); /* HS3DS-VID1 */
+			}
 		}
-		if (HsNarrow()) /* HS3DS-EMU6 */
+		if (HsNarrow() && !hsVid400) /* HS3DS-EMU6 */
 			HsTopOut(ft, gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr));
 		HsFinishFrame();
 	}
@@ -1001,17 +1231,31 @@ void HsCtrPresent(SDL_Surface *s)
 	if (HsPerfLastFrame != 0)
 		HsPerfFrameSum += hsT0 - HsPerfLastFrame;
 	HsPerfLastFrame = hsT0;
-	if (++HsPerfN >= 300) {
+	if (++HsPerfN >= (gbRunGame ? 300 : 30)) { /* HS3DS-VID3 */
 		const double k = 1000.0 / SYSCLOCK_ARM11 / HsPerfN;
 		const double frameMs = HsPerfFrameSum * k;
 		FILE *f = HS3DS_LOGS2 ? std::fopen("sdmc:/3ds/devilutionx/hs_rendimiento.txt", "a") : nullptr; /* HS3DS-SINLOG2 */
 		if (f != nullptr) {
-			std::fprintf(f, "%s: fotograma %.1f ms (%.1f fps) | principal %.1f ms | nucleo2 %.1f ms (%s) | minimapa %.1f ms | refrescos %s\n",
+			std::fprintf(f, "%s: fotograma %.1f ms (%.1f fps) | principal %.1f ms | nucleo2 %.1f ms (%s) | minimapa %.1f ms | refrescos %s"
+			                " | nucleo1 lim=%08lX pct=%d hilo=%d | arriba %dB abajo %dB"
+			                " || logica %.1f (jug %.1f mon %.1f obj %.1f luz %.1f vis %.1f) | dibujo %.1f (mundo %.1f) ms"
+			                " || video dec %.1f max %.1f ms x%llu salt %llu blit %.1f ms | lect %.1f ms/f (%llu lecturas)"
+			                " || pasos %.1f/s esperas %llu\n", /* HS3DS-RED7b */ /* HS3DS-OLD8c + HS3DS-OLD10c + HS3DS-PROF4 + HS3DS-VIDM4 + HS3DS-VID7d */
 			    gbRunGame ? "partida" : "menu", frameMs, frameMs > 0 ? 1000.0 / frameMs : 0.0, HsPerfPresSum * k, HsPerfWorkSum * k,
-			    HsWorker != nullptr ? "hilo" : "sin hilo", HsPerfMiniSum * k, HsVbRef != 0 ? "reloj" : "sin reloj");
+			    HsWorker != nullptr ? "hilo" : "sin hilo", HsPerfMiniSum * k, HsVbRef != 0 ? "reloj" : "sin reloj",
+			    static_cast<unsigned long>(HsCore1Res), HsCore1Pct, HsCore1Hilo, HsBpp(gfxGetScreenFormat(GFX_TOP)), HsBpp(gfxGetScreenFormat(GFX_BOTTOM)),
+			    HsProfUs[0] / 1000.0 / HsPerfN, HsProfUs[6] / 1000.0 / HsPerfN, HsProfUs[7] / 1000.0 / HsPerfN, HsProfUs[8] / 1000.0 / HsPerfN,
+			    HsProfUs[9] / 1000.0 / HsPerfN, HsProfUs[10] / 1000.0 / HsPerfN, HsProfUs[4] / 1000.0 / HsPerfN, HsProfUs[1] / 1000.0 / HsPerfN, /* HS3DS-PROF5 */
+			    HsProfUs[2] / 1000.0 / (HsProfUs[11] > 0 ? HsProfUs[11] : 1), HsVidDecMax / 1000.0, HsProfUs[11], HsProfUs[5],
+			    HsProfUs[3] / 1000.0 / (HsProfUs[11] > HsProfUs[5] ? HsProfUs[11] - HsProfUs[5] : 1), /* HS3DS-VIDM5 + VID7e: blit por imagen mostrada */
+			    HsProfUs[12] / 1000.0 / (HsProfUs[11] > 0 ? HsProfUs[11] : 1), HsProfUs[13], /* HS3DS-VID7e */
+			    frameMs > 0 ? HsProfUs[14] * 1000.0 / (frameMs * HsPerfN) : 0.0, HsProfUs[15]); /* HS3DS-RED7c */
 			std::fclose(f);
 		}
 		HsPerfN = 0;
+		for (unsigned long long &u : HsProfUs) /* HS3DS-PROF6 */
+			u = 0;
+		HsVidDecMax = 0; /* HS3DS-VIDM6 */
 		HsPerfFrameSum = 0;
 		HsPerfPresSum = 0;
 		HsPerfMiniSum = 0;
@@ -1022,6 +1266,7 @@ void HsCtrPresent(SDL_Surface *s)
 
 void HsCtrWaitIdle() /* HS3DS-HILO: lo llama SetVideoMode (display.cpp) */
 {
+	HsVidWaitIdle(); /* HS3DS-VID5c */
 	HsWaitWorkerIdle();
 }
 
@@ -1116,3 +1361,36 @@ void RenderPresent()
 }
 
 } // namespace devilution
+
+/* HS3DS-PROF7: mediciones de tiempo (las mismas que en DSi) */
+extern "C" {
+unsigned long long HsProfUs[16] = {}; /* HS3DS-VID7b */
+unsigned long long HsVidDecMax = 0; /* HS3DS-VIDM8 */
+unsigned nds_usec(void)
+{
+	return static_cast<unsigned>(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000ULL));
+}
+void nds_prof_add(int which, unsigned us)
+{
+	if (which >= 0 && which < 16) /* HS3DS-VID7c */
+		HsProfUs[which] += us;
+}
+}
+
+/* HS3DS-VID5d: lo llama storm_svid.cpp (BlitFrame) */
+extern "C" bool HsVidPresentAsync(const unsigned char *px, int pitch, int w, int h, const void *colors)
+{
+	return devilution::HsVidAsync(px, pitch, w, h, colors);
+}
+
+/* HS3DS-RED6c: lo llama nthread.cpp al empezar el hilo de red */
+extern "C" void HsNetThreadPrio()
+{
+	/* HS3DS-RED9: desactivado (empeoraba: ver fase43.py) */
+}
+
+/* HS3DS-RED8b: para nthread.cpp */
+extern "C" int HsIsOldC()
+{
+	return devilution::HsIsOld() ? 1 : 0;
+}
